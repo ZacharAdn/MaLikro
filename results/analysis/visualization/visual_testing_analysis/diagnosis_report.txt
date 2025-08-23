@@ -1,0 +1,89 @@
+
+# Visual Testing Analysis - Diagnostic Report
+Generated: 2025-07-20 22:12:25
+
+## Overall Performance Summary
+- **Total users analyzed**: 18
+- **Baseline average precision@10**: 0.0333
+- **Item-CF average precision@10**: 0.0167
+- **Improvement**: -0.0167 (-50.0%)
+
+## Key Findings
+
+### Test Data Issues
+- **Users with test data**: 18/18
+- **Average test books per user**: 22.4
+- **Users with zero test books**: 0
+
+### Performance Issues
+- **Users with zero precision**: 16/18 (88.9%)
+- **Users with precision < 0.1**: 16/18 (88.9%)
+
+### Potential Causes of Low Precision
+1. **Data Split Problem**: Simple random split may not preserve temporal order
+2. **Cold Start Issues**: Many users may not be in training set properly
+3. **Evaluation Method**: Precision@10 may be too strict for sparse test data
+4. **Algorithm Issues**: Item-based CF may need parameter tuning
+
+## Segment Analysis
+
+### Power Users
+- **Count**: 3 users
+- **Baseline precision**: 0.0333
+- **Item-CF precision**: 0.0000
+- **Improvement**: -0.0333
+
+### Casual Users
+- **Count**: 3 users
+- **Baseline precision**: 0.0667
+- **Item-CF precision**: 0.0000
+- **Improvement**: -0.0667
+
+### Light Users
+- **Count**: 3 users
+- **Baseline precision**: 0.0333
+- **Item-CF precision**: 0.0000
+- **Improvement**: -0.0333
+
+### Generous Raters
+- **Count**: 3 users
+- **Baseline precision**: 0.0333
+- **Item-CF precision**: 0.1000
+- **Improvement**: 0.0667
+
+### Critical Raters
+- **Count**: 3 users
+- **Baseline precision**: 0.0333
+- **Item-CF precision**: 0.0000
+- **Improvement**: -0.0333
+
+### Diverse Raters
+- **Count**: 3 users
+- **Baseline precision**: 0.0000
+- **Item-CF precision**: 0.0000
+- **Improvement**: 0.0000
+
+## Recommendations for Next Steps
+
+1. **Fix Data Split**:
+   - Use temporal split instead of random split
+   - Ensure users have sufficient data in both train/test
+
+2. **Improve Evaluation**:
+   - Use recall@10 and F1@10 in addition to precision
+   - Consider implicit feedback evaluation
+
+3. **Algorithm Tuning**:
+   - Adjust similarity thresholds
+   - Experiment with different similarity metrics
+   - Tune top-k similar items parameter
+
+4. **Baseline Comparison**:
+   - Current baseline might be artificially high
+   - Need to verify baseline implementation
+
+## Files Generated
+- `comprehensive_analysis.png`: Visual comparison charts
+- `user_examples_summary.csv`: Summary of all 18 users
+- `detailed_examples.csv`: Top/bottom 10 performers
+- `diagnosis_report.txt`: This diagnostic report

@@ -65,7 +65,7 @@ coverage.xml
 *.png
 *.jpg
 *.pdf
-results/
+# results/
 !results/.gitkeep
 !results/tables/.gitkeep
 !results/visualizations/.gitkeep

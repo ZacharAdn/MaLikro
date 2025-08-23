@@ -9,10 +9,227 @@ with the corrected train/test split methodology.
 
 import pandas as pd
 import numpy as np
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, coo_matrix
 from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.decomposition import TruncatedSVD, NMF
 import time
 import os
+
+class SVDRecommender:
+    """SVD-based Matrix Factorization Recommender."""
+    
+    def __init__(self, n_components=100, min_ratings_per_book=20, min_ratings_per_user=10):
+        self.n_components = n_components
+        self.min_ratings_per_book = min_ratings_per_book
+        self.min_ratings_per_user = min_ratings_per_user
+        self.svd_model = None
+        self.user_factors = None
+        self.item_factors = None
+        self.user_id_to_idx = {}
+        self.book_id_to_idx = {}
+        self.idx_to_book_id = {}
+        self.global_mean = 0
+        self.user_means = {}
+        self.book_means = {}
+        self.all_books = []
+        
+    def train(self, ratings_df):
+        """Train SVD model on ratings data."""
+        print(f"Training SVD with {self.n_components} components...")
+        start_time = time.time()
+        
+        # Filter data
+        book_counts = ratings_df['book_id'].value_counts()
+        user_counts = ratings_df['user_id'].value_counts()
+        
+        valid_books = book_counts[book_counts >= self.min_ratings_per_book].index
+        valid_users = user_counts[user_counts >= self.min_ratings_per_user].index
+        
+        filtered_df = ratings_df[
+            (ratings_df['book_id'].isin(valid_books)) & 
+            (ratings_df['user_id'].isin(valid_users))
+        ].copy()
+        
+        print(f"Filtered: {len(filtered_df):,} ratings, {filtered_df['user_id'].nunique():,} users, {filtered_df['book_id'].nunique():,} books")
+        
+        # Create mappings
+        unique_users = sorted(filtered_df['user_id'].unique())
+        unique_books = sorted(filtered_df['book_id'].unique())
+        
+        self.user_id_to_idx = {user_id: idx for idx, user_id in enumerate(unique_users)}
+        self.book_id_to_idx = {book_id: idx for idx, book_id in enumerate(unique_books)}
+        self.idx_to_book_id = {idx: book_id for book_id, idx in self.book_id_to_idx.items()}
+        self.all_books = unique_books
+        
+        # Create user-item matrix
+        user_indices = filtered_df['user_id'].map(self.user_id_to_idx)
+        book_indices = filtered_df['book_id'].map(self.book_id_to_idx)
+        ratings = filtered_df['rating'].values
+        
+        user_item_matrix = csr_matrix(
+            (ratings, (user_indices, book_indices)),
+            shape=(len(unique_users), len(unique_books))
+        )
+        
+        # Calculate means for bias handling
+        self.global_mean = filtered_df['rating'].mean()
+        self.user_means = filtered_df.groupby('user_id')['rating'].mean().to_dict()
+        self.book_means = filtered_df.groupby('book_id')['rating'].mean().to_dict()
+        
+        # Apply SVD to user-item matrix
+        print("Fitting SVD model...")
+        self.svd_model = TruncatedSVD(n_components=self.n_components, random_state=42)
+        self.user_factors = self.svd_model.fit_transform(user_item_matrix)
+        self.item_factors = self.svd_model.components_.T
+        
+        training_time = time.time() - start_time
+        print(f"✓ SVD training completed in {training_time:.2f}s")
+        print(f"✓ Explained variance ratio: {self.svd_model.explained_variance_ratio_.sum():.3f}")
+        
+    def predict_rating(self, user_id, book_id):
+        """Predict rating for user-book pair using SVD."""
+        if user_id not in self.user_id_to_idx or book_id not in self.book_id_to_idx:
+            return self.book_means.get(book_id, self.global_mean)
+            
+        user_idx = self.user_id_to_idx[user_id]
+        book_idx = self.book_id_to_idx[book_id]
+        
+        # SVD prediction: user_factors * item_factors
+        predicted_rating = np.dot(self.user_factors[user_idx], self.item_factors[book_idx])
+        
+        # Add global mean to convert from residual to actual rating
+        predicted_rating += self.global_mean
+        
+        return np.clip(predicted_rating, 1, 5)
+        
+    def recommend(self, user_id, user_rated_books, n_recommendations=10):
+        """Generate recommendations using SVD."""
+        if user_id not in self.user_id_to_idx:
+            # Return popular books for unknown users
+            popular_books = sorted(self.book_means.items(), key=lambda x: x[1], reverse=True)
+            candidate_books = [book_id for book_id, _ in popular_books if book_id not in set(user_rated_books)]
+            return candidate_books[:n_recommendations]
+        
+        # Get candidate books (unrated)
+        rated_books = set(user_rated_books)
+        candidate_books = [book_id for book_id in self.all_books if book_id not in rated_books]
+        
+        # Predict ratings for all candidates
+        predictions = []
+        for book_id in candidate_books:
+            pred_rating = self.predict_rating(user_id, book_id)
+            predictions.append((book_id, pred_rating))
+        
+        # Sort by predicted rating and return top N
+        predictions.sort(key=lambda x: x[1], reverse=True)
+        return [book_id for book_id, _ in predictions[:n_recommendations]]
+
+class NMFRecommender:
+    """NMF-based Matrix Factorization Recommender."""
+    
+    def __init__(self, n_components=50, min_ratings_per_book=20, min_ratings_per_user=10, max_iter=200):
+        self.n_components = n_components
+        self.min_ratings_per_book = min_ratings_per_book
+        self.min_ratings_per_user = min_ratings_per_user
+        self.max_iter = max_iter
+        self.nmf_model = None
+        self.user_factors = None
+        self.item_factors = None
+        self.user_id_to_idx = {}
+        self.book_id_to_idx = {}
+        self.idx_to_book_id = {}
+        self.global_mean = 0
+        self.user_means = {}
+        self.book_means = {}
+        self.all_books = []
+        
+    def train(self, ratings_df):
+        """Train NMF model on ratings data."""
+        print(f"Training NMF with {self.n_components} components...")
+        start_time = time.time()
+        
+        # Filter data
+        book_counts = ratings_df['book_id'].value_counts()
+        user_counts = ratings_df['user_id'].value_counts()
+        
+        valid_books = book_counts[book_counts >= self.min_ratings_per_book].index
+        valid_users = user_counts[user_counts >= self.min_ratings_per_user].index
+        
+        filtered_df = ratings_df[
+            (ratings_df['book_id'].isin(valid_books)) & 
+            (ratings_df['user_id'].isin(valid_users))
+        ].copy()
+        
+        print(f"Filtered: {len(filtered_df):,} ratings, {filtered_df['user_id'].nunique():,} users, {filtered_df['book_id'].nunique():,} books")
+        
+        # Create mappings
+        unique_users = sorted(filtered_df['user_id'].unique())
+        unique_books = sorted(filtered_df['book_id'].unique())
+        
+        self.user_id_to_idx = {user_id: idx for idx, user_id in enumerate(unique_users)}
+        self.book_id_to_idx = {book_id: idx for idx, book_id in enumerate(unique_books)}
+        self.idx_to_book_id = {idx: book_id for book_id, idx in self.book_id_to_idx.items()}
+        self.all_books = unique_books
+        
+        # Create user-item matrix (NMF requires non-negative values)
+        user_indices = filtered_df['user_id'].map(self.user_id_to_idx)
+        book_indices = filtered_df['book_id'].map(self.book_id_to_idx)
+        ratings = filtered_df['rating'].values
+        
+        user_item_matrix = csr_matrix(
+            (ratings, (user_indices, book_indices)),
+            shape=(len(unique_users), len(unique_books))
+        )
+        
+        # Calculate means for fallback predictions
+        self.global_mean = filtered_df['rating'].mean()
+        self.user_means = filtered_df.groupby('user_id')['rating'].mean().to_dict()
+        self.book_means = filtered_df.groupby('book_id')['rating'].mean().to_dict()
+        
+        # Apply NMF to user-item matrix
+        print("Fitting NMF model...")
+        self.nmf_model = NMF(n_components=self.n_components, max_iter=self.max_iter, random_state=42, init='random')
+        self.user_factors = self.nmf_model.fit_transform(user_item_matrix)
+        self.item_factors = self.nmf_model.components_.T
+        
+        training_time = time.time() - start_time
+        print(f"✓ NMF training completed in {training_time:.2f}s")
+        print(f"✓ Reconstruction error: {self.nmf_model.reconstruction_err_:.3f}")
+        
+    def predict_rating(self, user_id, book_id):
+        """Predict rating for user-book pair using NMF."""
+        if user_id not in self.user_id_to_idx or book_id not in self.book_id_to_idx:
+            return self.book_means.get(book_id, self.global_mean)
+            
+        user_idx = self.user_id_to_idx[user_id]
+        book_idx = self.book_id_to_idx[book_id]
+        
+        # NMF prediction: user_factors * item_factors
+        predicted_rating = np.dot(self.user_factors[user_idx], self.item_factors[book_idx])
+        
+        return np.clip(predicted_rating, 1, 5)
+        
+    def recommend(self, user_id, user_rated_books, n_recommendations=10):
+        """Generate recommendations using NMF."""
+        if user_id not in self.user_id_to_idx:
+            # Return popular books for unknown users
+            popular_books = sorted(self.book_means.items(), key=lambda x: x[1], reverse=True)
+            candidate_books = [book_id for book_id, _ in popular_books if book_id not in set(user_rated_books)]
+            return candidate_books[:n_recommendations]
+        
+        # Get candidate books (unrated)
+        rated_books = set(user_rated_books)
+        candidate_books = [book_id for book_id in self.all_books if book_id not in rated_books]
+        
+        # Predict ratings for all candidates
+        predictions = []
+        for book_id in candidate_books:
+            pred_rating = self.predict_rating(user_id, book_id)
+            predictions.append((book_id, pred_rating))
+        
+        # Sort by predicted rating and return top N
+        predictions.sort(key=lambda x: x[1], reverse=True)
+        return [book_id for book_id, _ in predictions[:n_recommendations]]
 
 class CorrectedBaselineRecommender:
     """Corrected popularity-based recommender."""
@@ -225,9 +442,9 @@ def create_corrected_train_test_split(ratings_df, test_ratio=0.2):
     
     return train_df, test_df
 
-def evaluate_models_corrected(baseline, item_cf, train_df, test_df, n_users=1000):
-    """Evaluate both models with corrected methodology."""
-    print(f"Evaluating models on {n_users} users with CORRECTED methodology...")
+def evaluate_models_corrected(models_dict, train_df, test_df, n_users=1000):
+    """Evaluate all models with corrected methodology."""
+    print(f"Evaluating {len(models_dict)} models on {n_users} users with CORRECTED methodology...")
     
     # Get users who exist in both train and test
     test_users = test_df['user_id'].unique()
@@ -240,8 +457,8 @@ def evaluate_models_corrected(baseline, item_cf, train_df, test_df, n_users=1000
     
     print(f"Evaluating {len(common_users)} users...")
     
-    baseline_precisions = []
-    item_cf_precisions = []
+    # Initialize results dict
+    results = {name: [] for name in models_dict.keys()}
     debug_info = []
     
     for i, user_id in enumerate(common_users):
@@ -258,61 +475,62 @@ def evaluate_models_corrected(baseline, item_cf, train_df, test_df, n_users=1000
         # Get user's rated books from training
         user_rated_books = user_train['book_id'].tolist()
         
-        # Get recommendations from both models
-        try:
-            baseline_recs = baseline.recommend(user_id, user_rated_books, 10)
-            item_cf_recs = item_cf.recommend(user_id, user_rated_books, 10)
-        except:
-            continue  # Skip if recommendation fails
+        # Get recommendations from all models
+        model_recs = {}
+        model_hits = {}
         
-        # Calculate precision
-        baseline_hits = len(set(baseline_recs) & relevant_books)
-        item_cf_hits = len(set(item_cf_recs) & relevant_books)
-        
-        baseline_precision = baseline_hits / 10
-        item_cf_precision = item_cf_hits / 10
-        
-        baseline_precisions.append(baseline_precision)
-        item_cf_precisions.append(item_cf_precision)
+        for name, model in models_dict.items():
+            try:
+                recs = model.recommend(user_id, user_rated_books, 10)
+                hits = len(set(recs) & relevant_books)
+                precision = hits / 10
+                
+                model_recs[name] = recs[:5]  # Store first 5 for debug
+                model_hits[name] = hits
+                results[name].append(precision)
+            except Exception as e:
+                print(f"Error with {name} for user {user_id}: {e}")
+                continue
         
         # Store debug info for first few users
-        if len(debug_info) < 5:
-            debug_info.append({
+        if len(debug_info) < 3:
+            debug_entry = {
                 'user_id': user_id,
                 'relevant_books': list(relevant_books)[:5],
-                'baseline_recs': baseline_recs[:5],
-                'item_cf_recs': item_cf_recs[:5],
-                'baseline_hits': baseline_hits,
-                'item_cf_hits': item_cf_hits
-            })
+            }
+            debug_entry.update(model_recs)
+            debug_entry.update({f'{name}_hits': hits for name, hits in model_hits.items()})
+            debug_info.append(debug_entry)
         
         # Progress
         if (i + 1) % 200 == 0:
             print(f"  Progress: {i+1}/{len(common_users)}")
     
-    baseline_avg = np.mean(baseline_precisions) if baseline_precisions else 0
-    item_cf_avg = np.mean(item_cf_precisions) if item_cf_precisions else 0
+    # Calculate averages
+    avg_results = {name: np.mean(precisions) if precisions else 0 for name, precisions in results.items()}
     
     print(f"\n=== CORRECTED Results ===")
-    print(f"✅ Baseline precision@10: {baseline_avg:.4f}")
-    print(f"✅ Item-CF precision@10: {item_cf_avg:.4f}")
+    for name, avg_precision in avg_results.items():
+        print(f"✅ {name} precision@10: {avg_precision:.4f}")
     
-    if item_cf_avg > baseline_avg:
-        improvement = ((item_cf_avg / baseline_avg - 1) * 100) if baseline_avg > 0 else 0
-        print(f"✅ Item-CF is {improvement:.1f}% better than baseline!")
-    else:
-        print(f"⚠️  Item-CF needs further tuning")
+    # Find best model
+    best_model = max(avg_results, key=avg_results.get) if avg_results else None
+    if best_model:
+        print(f"\n🏆 Best model: {best_model} ({avg_results[best_model]:.4f})")
     
     # Show debug examples
     print(f"\n=== Debug Examples ===")
     for info in debug_info:
         print(f"User {info['user_id']}:")
         print(f"  Relevant books: {info['relevant_books']}")
-        print(f"  Baseline recs: {info['baseline_recs']} (hits: {info['baseline_hits']})")
-        print(f"  Item-CF recs: {info['item_cf_recs']} (hits: {info['item_cf_hits']})")
+        for name in models_dict.keys():
+            recs_key = name
+            hits_key = f'{name}_hits'
+            if recs_key in info and hits_key in info:
+                print(f"  {name} recs: {info[recs_key]} (hits: {info[hits_key]})")
         print()
     
-    return baseline_avg, item_cf_avg
+    return avg_results
 
 def evaluate_models_original_method(baseline, item_cf, train_df, test_df, n_users=1000):
     """Evaluate both models using ORIGINAL evaluation method (that gave 28% baseline)."""
@@ -486,6 +704,90 @@ def evaluate_with_original_split():
     return avg_precision
 
 
+def test_all_models():
+    """Test all recommendation models including matrix factorization."""
+    print("=== ENHANCED Recommendation System with Matrix Factorization ===")
+    print("Testing Baseline, Item-CF, SVD, and NMF models...")
+    
+    # Load data
+    ratings_df = pd.read_csv('data_goodbooks_10k/ratings.csv')
+    print(f"Loaded {len(ratings_df):,} ratings")
+    
+    # Create CORRECTED train/test split
+    train_df, test_df = create_corrected_train_test_split(ratings_df)
+    
+    # Quick sanity check
+    print(f"\n=== Sanity Check ===")
+    sample_user = train_df['user_id'].iloc[0]
+    user_train_books = set(train_df[train_df['user_id'] == sample_user]['book_id'])
+    user_test_books = set(test_df[test_df['user_id'] == sample_user]['book_id'])
+    overlap = len(user_train_books & user_test_books)
+    print(f"Sample user {sample_user}: {len(user_train_books)} train books, {len(user_test_books)} test books, {overlap} overlap")
+    
+    if overlap == 0:
+        print("✅ Good: No overlap between train and test books")
+    else:
+        print("⚠️  Warning: There's overlap - check split logic")
+    
+    # Initialize all models
+    print(f"\n=== Training All Models ===")
+    
+    models = {}
+    
+    print("1. Training Baseline...")
+    models['Baseline'] = CorrectedBaselineRecommender()
+    models['Baseline'].train(train_df)
+    
+    print("\n2. Training Item-Based CF...")
+    models['Item-CF'] = CorrectedItemBasedCF()
+    models['Item-CF'].train(train_df)
+    
+    print("\n3. Training SVD...")
+    models['SVD'] = SVDRecommender(n_components=50)  # Start with smaller dimensions
+    models['SVD'].train(train_df)
+    
+    print("\n4. Training NMF...")
+    models['NMF'] = NMFRecommender(n_components=30)  # Even smaller for NMF
+    models['NMF'].train(train_df)
+    
+    # Evaluate all models
+    print(f"\n=== Evaluation ===")
+    results = evaluate_models_corrected(models, train_df, test_df, n_users=500)  # Start with fewer users
+    
+    print(f"\n=== Final Results Summary ===")
+    print("Model Performance Comparison:")
+    sorted_results = sorted(results.items(), key=lambda x: x[1], reverse=True)
+    
+    for i, (model_name, precision) in enumerate(sorted_results, 1):
+        print(f"{i}. {model_name}: {precision:.4f} ({precision*100:.1f}%)")
+    
+    # Analysis
+    best_model, best_score = sorted_results[0]
+    baseline_score = results.get('Baseline', 0)
+    
+    print(f"\n=== Analysis ===")
+    print(f"🏆 Best performing model: {best_model} ({best_score:.4f})")
+    
+    if best_score > baseline_score and best_model != 'Baseline':
+        improvement = ((best_score / baseline_score - 1) * 100) if baseline_score > 0 else 0
+        print(f"📈 {best_model} improves over baseline by {improvement:.1f}%")
+    
+    # Check if matrix factorization models work
+    svd_score = results.get('SVD', 0)
+    nmf_score = results.get('NMF', 0)
+    
+    if svd_score > 0.05:
+        print("✅ SVD model working properly")
+    else:
+        print("⚠️  SVD model needs debugging")
+    
+    if nmf_score > 0.05:
+        print("✅ NMF model working properly")
+    else:
+        print("⚠️  NMF model needs debugging")
+    
+    return models, results
+
 def main():
     """Main execution with corrected methodology."""
     print("=== CORRECTED Recommendation System ===")
@@ -553,4 +855,8 @@ def main():
     return baseline, item_cf, baseline_precision, item_cf_precision
 
 if __name__ == "__main__":
-    baseline, item_cf, baseline_prec, item_cf_prec = main() 
+    # Test all models including matrix factorization
+    models, results = test_all_models()
+    
+    # Uncomment to run original test
+    # baseline, item_cf, baseline_prec, item_cf_prec = main() 
