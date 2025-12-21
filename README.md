@@ -37,6 +37,38 @@ books/
 
 ## Latest Progress
 
+### ✅ LLM-Enhanced Cold-Start (2025-12-21)
+Implemented natural language preference extraction using Groq API to improve new user onboarding:
+
+**Features:**
+- 🌍 **Multilingual Support**: Hebrew + English input with automatic translation
+- 🤖 **LLM Integration**: Groq API with Llama 3.3 70B for preference extraction
+- 🎯 **Smart Matching**: Title, author, and similarity-based book discovery
+- 📚 **Suggestion System**: Shows 5 book suggestions for users to select from
+- 🔗 **Similar Books**: Auto-discovers related books using item similarity matrix
+
+**User Experience:**
+```
+Input: "ספרי קלאסיקה כמו הזקן והים או אנה קרנינה" (Hebrew)
+LLM Extracts: ["The Old Man and the Sea", "Anna Karenina"]
+System Suggests: 2 matched books + 3 similar classics = 5 total suggestions
+User Selects: 3+ books to build their profile
+Result: Instant personalized recommendations
+```
+
+**Files Added:**
+- `app/llm_client.py` - Groq API client for preference extraction
+- `app/preference_matcher.py` - Book matching with similarity discovery
+- `app/.env.example` - API key configuration template
+
+**Files Modified:**
+- `app/main.py` - Natural language UI with suggestion grid
+- `app/requirements.txt` - Added groq, python-dotenv dependencies
+
+See [LLM Cold-Start Implementation Plan](specs/llm_cold_start_implementation_plan.md) for full details.
+
+---
+
 ### ✅ Dual Evaluation Framework
 Our system evaluates recommendations in two critical scenarios:
 

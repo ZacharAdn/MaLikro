@@ -183,54 +183,146 @@ def landing_page():
                 st.session_state.selected_books.pop(idx)
                 st.rerun()
 
-    # Book search
-    st.write("### Search for books:")
-    search_query = st.text_input(
-        "Type a book title or author (English or Hebrew):",
-        placeholder="e.g., Dune, The Martian, הארי פוטר"
+    # Natural language preference input
+    st.write("### Describe books you love:")
+    st.write("**Examples:** 'Books like Dune and The Martian' • 'Stephen King horror novels'")
+
+    nl_input = st.text_area(
+        "Tell us what you enjoy:",
+        placeholder="e.g., I love dystopian books like Hunger Games, fantasy series with magic...",
+        height=120,
+        help="Describe books, authors, or genres you like. We'll find matches from our library."
     )
 
-    if search_query:
-        with st.spinner("Searching..."):
-            # Translate if Hebrew
-            translated_query = translate_query(search_query)
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        if st.button("🔍 Find Books", type="secondary", use_container_width=True):
+            if nl_input:
+                with st.spinner("Finding books you'll love..."):
+                    try:
+                        from preference_matcher import PreferenceMatcher
+                        from llm_client import GroqClient
 
-            mapper = load_mapper()
-            # Search internal dataset
-            results = mapper.search_internal(translated_query, limit=10)
+                        # Extract preferences
+                        client = GroqClient()
+                        preferences = client.extract_preferences(nl_input)
 
-            if results:
-                st.write(f"Found {len(results)} matches:")
-                recommender = load_recommender()
+                        # Match to books
+                        matcher = PreferenceMatcher(load_mapper(), load_recommender())
+                        matched_books = matcher.match_preferences(preferences, limit=5)
 
-                # Display in a more compact grid - 2 columns
-                for idx in range(0, len(results), 2):
-                    cols = st.columns(2)
-                    for col_idx, book in enumerate(results[idx:idx+2]):
-                        with cols[col_idx]:
-                            book_info = recommender.get_book_info(book['book_id'])
-                            if book_info:
-                                # Smaller image and compact layout
-                                if book_info.get('image_url'):
-                                    st.image(book_info['image_url'], width=80)
-                                st.write(f"**{book_info['title'][:40]}{'...' if len(book_info['title']) > 40 else ''}**")
-                                st.write(f"*{book_info['authors'][:30]}{'...' if len(book_info['authors']) > 30 else ''}*")
-                                st.write(f"⭐ {book_info['average_rating']:.1f}/5")
+                        if matched_books:
+                            # Store suggestions for user selection
+                            st.session_state.suggested_books = matched_books
+                            st.success(f"✓ Found {len(matched_books)} books matching your description!")
+                            st.rerun()
+                        else:
+                            st.info("No matches found. Try mentioning specific book titles or authors.")
 
-                                # Add button
-                                if st.button(f"➕ Add", key=f"add_{book_info['book_id']}"):
-                                    # Check if already added
-                                    already_added = any(b['book_id'] == book_info['book_id']
-                                                      for b in st.session_state.selected_books)
-                                    if not already_added:
-                                        st.session_state.selected_books.append(book_info)
-                                        st.success(f"✓ Added")
-                                        st.rerun()
-                                    else:
-                                        st.warning("Already added!")
-                                st.write("---")
+                    except ValueError as e:
+                        if "GROQ_API_KEY" in str(e):
+                            st.error("⚠️ Groq API key not found!")
+                            st.info("Please set up your API key:\n1. Get a free key at https://console.groq.com\n2. Create a .env file in the app folder\n3. Add: GROQ_API_KEY=your_key_here")
+                        else:
+                            st.error(f"Error: {str(e)}")
+                    except Exception as e:
+                        st.error(f"Error processing preferences: {str(e)}")
+                        st.info("Please try describing specific books or authors you like, or use the manual search below.")
             else:
-                st.info("No matches found. Try a different search term or check the spelling.")
+                st.warning("Please describe your preferences first!")
+
+    with col2:
+        # Keep option to manually add books
+        if st.button("➕ Manual Search", use_container_width=True):
+            if 'show_manual_search' not in st.session_state:
+                st.session_state.show_manual_search = False
+            st.session_state.show_manual_search = not st.session_state.show_manual_search
+            st.rerun()
+
+    # Show suggested books for selection
+    if 'suggested_books' in st.session_state and st.session_state.suggested_books:
+        st.write("---")
+        st.write("### 📚 Suggested books - Select the ones you know:")
+        st.write("Select books you've read or heard about to improve recommendations")
+
+        # Display suggestions in grid
+        for idx in range(0, len(st.session_state.suggested_books), 3):
+            cols = st.columns(3)
+            for col_idx, book in enumerate(st.session_state.suggested_books[idx:idx+3]):
+                with cols[col_idx]:
+                    # Smaller image
+                    if book.get('image_url'):
+                        st.image(book['image_url'], width=100)
+                    st.write(f"**{book['title'][:35]}{'...' if len(book['title']) > 35 else ''}**")
+                    st.write(f"*{book['authors'][:25]}{'...' if len(book['authors']) > 25 else ''}*")
+                    st.write(f"⭐ {book['average_rating']:.1f}/5")
+
+                    # Check if already selected
+                    already_selected = any(b['book_id'] == book['book_id']
+                                         for b in st.session_state.selected_books)
+
+                    if already_selected:
+                        st.success("✓ Selected")
+                    else:
+                        if st.button(f"➕ Select", key=f"suggest_{book['book_id']}"):
+                            st.session_state.selected_books.append(book)
+                            st.rerun()
+
+        # Option to clear suggestions
+        if st.button("Clear suggestions", type="secondary"):
+            del st.session_state.suggested_books
+            st.rerun()
+
+    # Manual search (collapsible)
+    if st.session_state.get('show_manual_search', False):
+        with st.expander("🔎 Search by exact title", expanded=True):
+            search_query = st.text_input(
+                "Type a book title or author (English or Hebrew):",
+                placeholder="e.g., Dune, The Martian, הארי פוטר",
+                key="manual_search_input"
+            )
+
+            if search_query:
+                with st.spinner("Searching..."):
+                    # Translate if Hebrew
+                    translated_query = translate_query(search_query)
+
+                    mapper = load_mapper()
+                    # Search internal dataset
+                    results = mapper.search_internal(translated_query, limit=10)
+
+                    if results:
+                        st.write(f"Found {len(results)} matches:")
+                        recommender = load_recommender()
+
+                        # Display in a more compact grid - 2 columns
+                        for idx in range(0, len(results), 2):
+                            cols = st.columns(2)
+                            for col_idx, book in enumerate(results[idx:idx+2]):
+                                with cols[col_idx]:
+                                    book_info = recommender.get_book_info(book['book_id'])
+                                    if book_info:
+                                        # Smaller image and compact layout
+                                        if book_info.get('image_url'):
+                                            st.image(book_info['image_url'], width=80)
+                                        st.write(f"**{book_info['title'][:40]}{'...' if len(book_info['title']) > 40 else ''}**")
+                                        st.write(f"*{book_info['authors'][:30]}{'...' if len(book_info['authors']) > 30 else ''}*")
+                                        st.write(f"⭐ {book_info['average_rating']:.1f}/5")
+
+                                        # Add button
+                                        if st.button(f"➕ Add", key=f"manual_add_{book_info['book_id']}"):
+                                            # Check if already added
+                                            already_added = any(b['book_id'] == book_info['book_id']
+                                                              for b in st.session_state.selected_books)
+                                            if not already_added:
+                                                st.session_state.selected_books.append(book_info)
+                                                st.success(f"✓ Added")
+                                                st.rerun()
+                                            else:
+                                                st.warning("Already added!")
+                                        st.write("---")
+                    else:
+                        st.info("No matches found. Try a different search term or check the spelling.")
 
     st.write("")
 
